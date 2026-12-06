@@ -1,0 +1,47 @@
+=== [1] ATACANTE sem VPN: portas visíveis no gateway ===
+Starting Nmap 7.93 ( https://nmap.org ) at 2026-12-05 23:47 UTC
+Nmap scan report for vpn-server.casa_internet (10.21.0.10)
+Host is up (0.000048s latency).
+
+PORT     STATE  SERVICE
+22/tcp   closed ssh
+554/tcp  closed rtsp
+3306/tcp closed mysql
+8123/tcp closed polipo
+MAC Address: 26:04:61:64:40:A0 (Unknown)
+
+Nmap done: 1 IP address (1 host up) scanned in 0.07 seconds
+=== [1b] ATACANTE: UDP/1194 (tls-crypt => sem resposta a pacotes não autenticados) ===
+Starting Nmap 7.93 ( https://nmap.org ) at 2026-12-05 23:47 UTC
+Nmap scan report for vpn-server.casa_internet (10.21.0.10)
+Host is up (0.000029s latency).
+
+PORT     STATE         SERVICE
+1194/udp open|filtered openvpn
+MAC Address: 26:04:61:64:40:A0 (Unknown)
+
+Nmap done: 1 IP address (1 host up) scanned in 0.27 seconds
+=== [2] ATACANTE tenta alcançar o Home Assistant direto (deve falhar) ===
+HTTP=000
+FALHOU (esperado: sem rota para a rede da casa)
+=== [3] DONO via VPN ===
+tun0             UNKNOWN        10.8.0.2/24 fe80::28f6:e5f9:9a5c:2e3d/64 
+HA via VPN: HTTP=200 tempo=0.001367s
+=== [3b] Porta NÃO liberada no firewall (22) deve falhar ===
+bloqueada (esperado)
+=== [4] RTT dentro do túnel (20 pacotes) ===
+--- 10.20.0.20 ping statistics ---
+20 packets transmitted, 20 received, 0% packet loss, time 3847ms
+rtt min/avg/max/mdev = 0.186/0.980/1.807/0.373 ms
+=== [5] Vazão (iperf3, 10 s) ===
+[  5]   0.00-10.00  sec  1.69 GBytes  1.45 Gbits/sec  1313             sender
+[  5]   0.00-10.00  sec  1.69 GBytes  1.45 Gbits/sec                  receiver
+
+iperf Done.
+=== [6] Consulta ao MySQL pelo dono (usuário somente leitura) ===
+data_hora	cliente	evento	bytes_rx	bytes_tx
+2026-12-05 20:47:44	dono	status	19559	19636
+2026-12-05 20:46:44	dono	status	19079	19156
+2026-12-05 20:45:44	dono	status	18599	18676
+2026-12-05 20:45:14	invasor	falha_auth	0	0
+2026-12-05 20:44:44	dono	status	18199	18276

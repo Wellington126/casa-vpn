@@ -1,0 +1,369 @@
+
+
+==================== AMBIENTE ====================
+$ date
+sáb 05 dez 2026 20:53:36 -03
+$ docker --version
+Docker version 29.10.1, build c48360f
+$ docker compose version
+Docker Compose version v5.8.1
+
+
+==================== CONTAINERS EM EXECUÇÃO ====================
+$ docker compose ps
+NAME            IMAGE                  COMMAND                  SERVICE         CREATED          STATUS                    PORTS
+atacante        casa-vpn-atacante      "/usr/local/bin/entr…"   atacante        38 minutes ago   Up 38 minutes             
+collector       casa-vpn-collector     "python -u /app/coll…"   collector       38 minutes ago   Up 37 minutes             
+dono            casa-vpn-dono          "/usr/local/bin/entr…"   dono            38 minutes ago   Up 38 minutes             
+homeassistant   python:3.12-alpine     "python -m http.serv…"   homeassistant   38 minutes ago   Up 38 minutes             
+iperf           networkstatic/iperf3   "iperf3 -s"              iperf           38 minutes ago   Up 38 minutes             5201/tcp
+mosquitto       eclipse-mosquitto:2    "/docker-entrypoint.…"   mosquitto       38 minutes ago   Up 38 minutes             1883/tcp
+mysql           mysql:8.0              "docker-entrypoint.s…"   mysql           38 minutes ago   Up 38 minutes (healthy)   3306/tcp, 33060/tcp
+vpn-server      casa-vpn-vpn-server    "/usr/local/bin/entr…"   vpn-server      38 minutes ago   Up 38 minutes             1194/udp
+
+
+==================== CONFIG: docker-compose.yml ====================
+# Simulação: "internet" (atacante, dono) x "casa" (serviços protegidos pela VPN)
+# Sub-redes escolhidas para não colidir com as dos labs anteriores
+# (172.30.0.0/24 e 10.99.0.0/24). Se colidir com algo seu, troque aqui.
+name: casa-vpn
+
+networks:
+  internet:
+    name: casa_internet
+    ipam:
+      config: [{ subnet: 10.21.0.0/24 }]
+  casa_iot:
+    name: casa_iot
+    internal: true          # sem saída para a internet
+    ipam:
+      config: [{ subnet: 10.20.0.0/24 }]
+
+volumes:
+  pki:
+  certs:
+  vpnlogs:
+  dbdata:
+
+services:
+  # ---------- Gateway VPN (única porta exposta: 1194/udp) ----------
+  vpn-server:
+    build: ./vpn-server
+    container_name: vpn-server
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    sysctls: ["net.ipv4.ip_forward=1"]
+    volumes: [pki:/pki, certs:/certs, vpnlogs:/var/log/openvpn]
+    networks:
+      internet: { ipv4_address: 10.21.0.10 }
+      casa_iot: { ipv4_address: 10.20.0.10 }
+    restart: unless-stopped
+
+  # ---------- Serviços protegidos (só na rede da casa) ----------
+  homeassistant:        # mock leve; para usar o real veja o README
+    image: python:3.12-alpine
+    container_name: homeassistant
+    working_dir: /www
+    volumes: ["./scripts/www:/www:ro"]
+    command: python -m http.server 8123
+    networks:
+      casa_iot: { ipv4_address: 10.20.0.20 }
+
+  mysql:
+    image: mysql:8.0
+    container_name: mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      COLETOR_PASS: ${COLETOR_PASS}
+      RO_PASS: ${RO_PASS}
+    volumes:
+      - dbdata:/var/lib/mysql
+      - ./mysql/01-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      retries: 30
+    networks:
+      casa_iot: { ipv4_address: 10.20.0.30 }
+
+  iperf:
+    image: networkstatic/iperf3
+    container_name: iperf
+    command: -s
+    networks:
+      casa_iot: { ipv4_address: 10.20.0.40 }
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    volumes: ["./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro"]
+    networks:
+      casa_iot: { ipv4_address: 10.20.0.50 }
+
+  # ---------- Coleta: logs da VPN -> MySQL (+ MQTT) ----------
+  collector:
+    build: ./collector
+    container_name: collector
+    depends_on:
+      mysql: { condition: service_healthy }
+    environment:
+      DB_HOST: mysql
+      DB_USER: coletor
+      DB_PASS: ${COLETOR_PASS}
+      DB_NAME: seguranca
+      MQTT_HOST: mosquitto
+      TZ: America/Fortaleza
+    volumes: [vpnlogs:/logs:ro]
+    networks: [casa_iot]
+    restart: unless-stopped
+
+  # ---------- Lado "internet" ----------
+  dono:                 # proprietário, com certificado válido
+    build: ./client
+    container_name: dono
+    environment: { CLIENT_NAME: dono }
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    volumes: [certs:/certs:ro]
+    depends_on: [vpn-server]
+    networks: [internet]
+
+  atacante:             # sem certificado, sem VPN: só ferramentas
+    build: ./client
+    container_name: atacante
+    command: sleep infinity
+    networks: [internet]
+
+  invasor:              # tem certificado que será revogado na demo
+    build: ./client
+    container_name: invasor
+    profiles: [ataque]
+    environment: { CLIENT_NAME: invasor }
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    volumes: [certs:/certs:ro]
+    depends_on: [vpn-server]
+    networks: [internet]
+
+
+==================== CONFIG: vpn-server/server.conf ====================
+port 1194
+proto udp
+dev tun
+topology subnet
+server 10.8.0.0 255.255.255.0
+
+# PKI (gerada no primeiro start)
+ca   /pki/pki/ca.crt
+cert /pki/pki/issued/server.crt
+key  /pki/pki/private/server.key
+dh none
+crl-verify /pki/pki/crl.pem
+tls-crypt /pki/ta.key
+
+# Criptografia
+data-ciphers AES-256-GCM
+tls-version-min 1.2
+remote-cert-tls client
+
+# Só a rede da casa é empurrada (split tunnel)
+push "route 10.20.0.0 255.255.255.0"
+
+keepalive 5 20
+explicit-exit-notify 1
+max-clients 5
+persist-key
+persist-tun
+
+# Fonte de dados para o coletor
+status /var/log/openvpn/status.log 10
+status-version 2
+log-append /var/log/openvpn/openvpn.log
+verb 3
+
+
+==================== CONFIG: client/client.conf ====================
+client
+dev tun
+proto udp
+remote vpn-server 1194
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+data-ciphers AES-256-GCM
+explicit-exit-notify 1
+verb 3
+
+
+==================== CONFIG: vpn-server/entrypoint.sh (PKI + firewall) ====================
+#!/bin/bash
+set -euo pipefail
+export EASYRSA_PKI=/pki/pki EASYRSA_BATCH=1
+EASYRSA=/usr/share/easy-rsa/easyrsa
+CLIENTES="dono invasor"
+
+mkdir -p /var/log/openvpn /certs /dev/net
+[ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
+
+# 1) PKI (só marca como pronta ao terminar tudo)
+if [ ! -f /pki/.done ]; then
+  echo "[+] Gerando PKI..."
+  rm -rf /pki/pki /pki/ta.key
+  $EASYRSA init-pki
+  EASYRSA_REQ_CN="Casa-VPN-CA" $EASYRSA build-ca nopass
+  $EASYRSA build-server-full server nopass
+  for c in $CLIENTES; do $EASYRSA build-client-full "$c" nopass; done
+  $EASYRSA gen-crl
+  openvpn --genkey secret /pki/ta.key
+  touch /pki/.done
+fi
+
+# 2) Entrega aos clientes (nunca a chave do servidor!)
+cp /pki/pki/ca.crt /pki/ta.key /certs/
+for c in $CLIENTES; do
+  cp /pki/pki/issued/$c.crt /pki/pki/private/$c.key /certs/
+done
+chmod 644 /certs/*.key /certs/ta.key   # simulação: clientes em outros containers leem o volume
+chmod 644 /pki/pki/crl.pem
+
+# 3) Firewall: política padrão DROP no encaminhamento
+iptables -F FORWARD
+iptables -P FORWARD DROP
+iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+for porta in 8123 3306 554 5201; do
+  iptables -A FORWARD -i tun0 -d 10.20.0.0/24 -p tcp --dport $porta -j ACCEPT
+done
+iptables -A FORWARD -i tun0 -d 10.20.0.0/24 -p icmp -j ACCEPT
+iptables -t nat -F POSTROUTING
+iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -d 10.20.0.0/24 -j MASQUERADE
+
+echo "[+] Iniciando OpenVPN"
+exec openvpn --config /etc/openvpn/server.conf
+
+
+==================== FIREWALL NO GATEWAY (iptables) ====================
+$ docker compose exec -T vpn-server iptables -S FORWARD
+-P FORWARD DROP
+-A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A FORWARD -d 10.20.0.0/24 -i tun0 -p tcp -m tcp --dport 8123 -j ACCEPT
+-A FORWARD -d 10.20.0.0/24 -i tun0 -p tcp -m tcp --dport 3306 -j ACCEPT
+-A FORWARD -d 10.20.0.0/24 -i tun0 -p tcp -m tcp --dport 554 -j ACCEPT
+-A FORWARD -d 10.20.0.0/24 -i tun0 -p tcp -m tcp --dport 5201 -j ACCEPT
+-A FORWARD -d 10.20.0.0/24 -i tun0 -p icmp -j ACCEPT
+$ docker compose exec -T vpn-server iptables -t nat -S POSTROUTING
+-P POSTROUTING ACCEPT
+-A POSTROUTING -s 10.8.0.0/24 -d 10.20.0.0/24 -j MASQUERADE
+
+
+==================== LOG DO SERVIDOR OPENVPN ====================
+$ docker compose exec -T vpn-server tail -25 /var/log/openvpn/openvpn.log
+2026-12-05 23:52:01 10.21.0.3:50348 Validating certificate extended key usage
+2026-12-05 23:52:01 10.21.0.3:50348 ++ Certificate has EKU (str) TLS Web Client Authentication, expects TLS Web Client Authentication
+2026-12-05 23:52:01 10.21.0.3:50348 VERIFY EKU OK
+2026-12-05 23:52:01 10.21.0.3:50348 VERIFY OK: depth=0, CN=dono
+2026-12-05 23:52:01 10.21.0.3:50348 peer info: IV_VER=2.6.14
+2026-12-05 23:52:01 10.21.0.3:50348 peer info: IV_PLAT=linux
+2026-12-05 23:52:01 10.21.0.3:50348 peer info: IV_TCPNL=1
+2026-12-05 23:52:01 10.21.0.3:50348 peer info: IV_MTU=1600
+2026-12-05 23:52:01 10.21.0.3:50348 peer info: IV_CIPHERS=AES-256-GCM
+2026-12-05 23:52:01 10.21.0.3:50348 peer info: IV_PROTO=990
+2026-12-05 23:52:01 10.21.0.3:50348 peer info: IV_LZO_STUB=1
+2026-12-05 23:52:01 10.21.0.3:50348 peer info: IV_COMP_STUB=1
+2026-12-05 23:52:01 10.21.0.3:50348 peer info: IV_COMP_STUBv2=1
+2026-12-05 23:52:01 10.21.0.3:50348 TLS: move_session: dest=TM_ACTIVE src=TM_INITIAL reinit_src=1
+2026-12-05 23:52:01 10.21.0.3:50348 TLS: tls_multi_process: initial untrusted session promoted to trusted
+2026-12-05 23:52:01 10.21.0.3:50348 Control Channel: TLSv1.3, cipher TLSv1.3 TLS_AES_256_GCM_SHA384, peer certificate: 2048 bits RSA, signature: RSA-SHA256, peer temporary key: 253 bits X25519
+2026-12-05 23:52:01 10.21.0.3:50348 [dono] Peer Connection Initiated with [AF_INET]10.21.0.3:50348
+2026-12-05 23:52:01 MULTI: new connection by client 'dono' will cause previous active sessions by this client to be dropped.  Remember to use the --duplicate-cn option if you want multiple clients using the same certificate or username to concurrently connect.
+2026-12-05 23:52:01 MULTI_sva: pool returned IPv4=10.8.0.2, IPv6=(Not enabled)
+2026-12-05 23:52:01 MULTI: Learn: 10.8.0.2 -> dono/10.21.0.3:50348
+2026-12-05 23:52:01 MULTI: primary virtual IP for dono/10.21.0.3:50348: 10.8.0.2
+2026-12-05 23:52:01 SENT CONTROL [dono]: 'PUSH_REPLY,route 10.20.0.0 255.255.255.0,route-gateway 10.8.0.1,topology subnet,ping 5,ping-restart 20,ifconfig 10.8.0.2 255.255.255.0,peer-id 1,cipher AES-256-GCM,protocol-flags cc-exit tls-ekm dyn-tls-crypt,tun-mtu 1500' (status=1)
+2026-12-05 23:52:02 dono/10.21.0.3:50348 Data Channel: cipher 'AES-256-GCM', peer-id: 0
+2026-12-05 23:52:02 dono/10.21.0.3:50348 Timers: ping 5, ping-restart 40
+2026-12-05 23:52:02 dono/10.21.0.3:50348 Protocol options: explicit-exit-notify 1, protocol-flags cc-exit tls-ekm dyn-tls-crypt
+
+
+==================== CLIENTES CONECTADOS (status.log) ====================
+$ docker compose exec -T vpn-server cat /var/log/openvpn/status.log
+TITLE,OpenVPN 2.6.14 x86_64-pc-linux-gnu [SSL (OpenSSL)] [LZO] [LZ4] [EPOLL] [PKCS11] [MH/PKTINFO] [AEAD] [DCO]
+TIME,2026-12-05 23:53:33,1796514813
+HEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address,Virtual IPv6 Address,Bytes Received,Bytes Sent,Connected Since,Connected Since (time_t),Username,Client ID,Peer ID,Data Channel Cipher
+CLIENT_LIST,dono,10.21.0.3:50348,10.8.0.2,,4236,4339,2026-12-05 23:52:01,1796514721,UNDEF,8,1,AES-256-GCM
+HEADER,ROUTING_TABLE,Virtual Address,Common Name,Real Address,Last Ref,Last Ref (time_t)
+ROUTING_TABLE,10.8.0.2,dono,10.21.0.3:50348,2026-12-05 23:52:02,1796514722
+GLOBAL_STATS,Max bcast/mcast queue length,1
+GLOBAL_STATS,dco_enabled,0
+END
+
+
+==================== TÚNEL DO DONO ====================
+$ docker compose exec -T dono ip -br addr show tun0
+tun0             UNKNOWN        10.8.0.2/24 fe80::28f6:e5f9:9a5c:2e3d/64 
+$ docker compose exec -T dono ip route
+default via 10.21.0.1 dev eth0 
+10.8.0.0/24 dev tun0 proto kernel scope link src 10.8.0.2 
+10.20.0.0/24 via 10.8.0.1 dev tun0 
+10.21.0.0/24 dev eth0 proto kernel scope link src 10.21.0.3 
+
+
+==================== ACESSO AO HOME ASSISTANT VIA VPN ====================
+$ docker compose exec -T dono curl -s -m 5 http://10.20.0.20:8123
+<h1>Home Assistant (mock) - acesso via VPN OK</h1>
+$ docker compose exec -T dono ping -c 5 10.20.0.20
+PING 10.20.0.20 (10.20.0.20) 56(84) bytes of data.
+64 bytes from 10.20.0.20: icmp_seq=1 ttl=63 time=0.229 ms
+64 bytes from 10.20.0.20: icmp_seq=2 ttl=63 time=1.34 ms
+64 bytes from 10.20.0.20: icmp_seq=3 ttl=63 time=0.582 ms
+64 bytes from 10.20.0.20: icmp_seq=4 ttl=63 time=1.32 ms
+64 bytes from 10.20.0.20: icmp_seq=5 ttl=63 time=1.89 ms
+
+--- 10.20.0.20 ping statistics ---
+5 packets transmitted, 5 received, 0% packet loss, time 4107ms
+rtt min/avg/max/mdev = 0.229/1.071/1.888/0.591 ms
+
+
+==================== ATACANTE SEM VPN ====================
+$ docker compose exec -T atacante nmap -Pn -p 22,554,3306,8123 10.21.0.10
+Starting Nmap 7.93 ( https://nmap.org ) at 2026-12-05 23:53 UTC
+Nmap scan report for vpn-server.casa_internet (10.21.0.10)
+Host is up (0.000029s latency).
+
+PORT     STATE  SERVICE
+22/tcp   closed ssh
+554/tcp  closed rtsp
+3306/tcp closed mysql
+8123/tcp closed polipo
+MAC Address: 8A:5C:5E:4C:54:C7 (Unknown)
+
+Nmap done: 1 IP address (1 host up) scanned in 0.07 seconds
+$ curl http://10.20.0.20:8123 (do atacante)
+(sem resposta = acesso bloqueado, como esperado)
+
+
+==================== EVENTOS REGISTRADOS NO MYSQL (vpn_events) ====================
+$ mysql seguranca -e "SELECT ... FROM vpn_events ORDER BY id DESC LIMIT 15"
+data_hora	cliente	ip_origem	evento	bytes_rx	bytes_tx	detalhe
+2026-12-05 20:53:45	dono	10.21.0.3	status	4236	4339	NULL
+2026-12-05 20:52:45	dono	10.21.0.3	status	3836	3939	NULL
+2026-12-05 20:51:45	dono	10.21.0.3	status	3596	3627	NULL
+2026-12-05 20:50:45	dono	10.21.0.3	status	1913020866	49492808	NULL
+2026-12-05 20:49:45	dono	10.21.0.3	status	1913020546	49492488	NULL
+2026-12-05 20:48:44	dono	10.21.0.3	status	1913020066	49492008	NULL
+2026-12-05 20:47:44	dono	10.21.0.3	status	19559	19636	NULL
+2026-12-05 20:46:44	dono	10.21.0.3	status	19079	19156	NULL
+2026-12-05 20:45:44	dono	10.21.0.3	status	18599	18676	NULL
+2026-12-05 20:45:14	invasor	10.21.0.4	falha_auth	0	0	certificate revoked
+2026-12-05 20:44:44	dono	10.21.0.3	status	18199	18276	NULL
+2026-12-05 20:44:09	invasor	10.21.0.4	falha_auth	0	0	certificate revoked
+2026-12-05 20:43:44	dono	10.21.0.3	status	17719	17796	NULL
+2026-12-05 20:43:09	invasor	10.21.0.4	falha_auth	0	0	certificate revoked
+2026-12-05 20:42:44	dono	10.21.0.3	status	17239	17316	NULL
+
+
+==================== MQTT (integração com Home Assistant) ====================
+$ docker compose exec -T mosquitto mosquitto_sub -t casa/# -v -C 2 -W 5
+casa/vpn/ultimo_evento {"evento": "falha_auth", "cliente": "invasor", "origem": "10.21.0.4", "detalhe": "certificate revoked", "hora": "2026-12-05T20:45:14"}
+casa/vpn/dono_conectado ON

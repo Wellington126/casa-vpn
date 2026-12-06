@@ -1,0 +1,121 @@
+# Simulação: "internet" (atacante, dono) x "casa" (serviços protegidos pela VPN)
+# Sub-redes escolhidas para não colidir com as dos labs anteriores
+# (172.30.0.0/24 e 10.99.0.0/24). Se colidir com algo seu, troque aqui.
+name: casa-vpn
+
+networks:
+  internet:
+    name: casa_internet
+    ipam:
+      config: [{ subnet: 10.21.0.0/24 }]
+  casa_iot:
+    name: casa_iot
+    internal: true          # sem saída para a internet
+    ipam:
+      config: [{ subnet: 10.20.0.0/24 }]
+
+volumes:
+  pki:
+  certs:
+  vpnlogs:
+  dbdata:
+
+services:
+  # ---------- Gateway VPN (única porta exposta: 1194/udp) ----------
+  vpn-server:
+    build: ./vpn-server
+    container_name: vpn-server
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    sysctls: ["net.ipv4.ip_forward=1"]
+    volumes: [pki:/pki, certs:/certs, vpnlogs:/var/log/openvpn]
+    networks:
+      internet: { ipv4_address: 10.21.0.10 }
+      casa_iot: { ipv4_address: 10.20.0.10 }
+    restart: unless-stopped
+
+  # ---------- Serviços protegidos (só na rede da casa) ----------
+  homeassistant:        # mock leve; para usar o real veja o README
+    image: python:3.12-alpine
+    container_name: homeassistant
+    working_dir: /www
+    volumes: ["./scripts/www:/www:ro"]
+    command: python -m http.server 8123
+    networks:
+      casa_iot: { ipv4_address: 10.20.0.20 }
+
+  mysql:
+    image: mysql:8.0
+    container_name: mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      COLETOR_PASS: ${COLETOR_PASS}
+      RO_PASS: ${RO_PASS}
+    volumes:
+      - dbdata:/var/lib/mysql
+      - ./mysql/01-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      retries: 30
+    networks:
+      casa_iot: { ipv4_address: 10.20.0.30 }
+
+  iperf:
+    image: networkstatic/iperf3
+    container_name: iperf
+    command: -s
+    networks:
+      casa_iot: { ipv4_address: 10.20.0.40 }
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    volumes: ["./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro"]
+    networks:
+      casa_iot: { ipv4_address: 10.20.0.50 }
+
+  # ---------- Coleta: logs da VPN -> MySQL (+ MQTT) ----------
+  collector:
+    build: ./collector
+    container_name: collector
+    depends_on:
+      mysql: { condition: service_healthy }
+    environment:
+      DB_HOST: mysql
+      DB_USER: coletor
+      DB_PASS: ${COLETOR_PASS}
+      DB_NAME: seguranca
+      MQTT_HOST: mosquitto
+      TZ: America/Fortaleza
+    volumes: [vpnlogs:/logs:ro]
+    networks: [casa_iot]
+    restart: unless-stopped
+
+  # ---------- Lado "internet" ----------
+  dono:                 # proprietário, com certificado válido
+    build: ./client
+    container_name: dono
+    environment: { CLIENT_NAME: dono }
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    volumes: [certs:/certs:ro]
+    depends_on: [vpn-server]
+    networks: [internet]
+
+  atacante:             # sem certificado, sem VPN: só ferramentas
+    build: ./client
+    container_name: atacante
+    command: sleep infinity
+    networks: [internet]
+
+  invasor:              # tem certificado que será revogado na demo
+    build: ./client
+    container_name: invasor
+    profiles: [ataque]
+    environment: { CLIENT_NAME: invasor }
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    volumes: [certs:/certs:ro]
+    depends_on: [vpn-server]
+    networks: [internet]
