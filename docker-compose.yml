@@ -1,6 +1,6 @@
 # Simulação: "internet" (atacante, dono) x "casa" (serviços protegidos pela VPN)
-# Sub-redes escolhidas para não colidir com as dos labs anteriores
-# (172.30.0.0/24 e 10.99.0.0/24). Se colidir com algo seu, troque aqui.
+# Sub-redes escolhidas 
+# (172.30.0.0/24 e 10.99.0.0/24). 
 name: casa-vpn
 
 networks:
