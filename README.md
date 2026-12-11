@@ -4,7 +4,7 @@ Parte **VPN** do projeto *Sistema Inteligente de Segurança Residencial*, da dis
 
 O proprietário acessa o Home Assistant, as câmeras e o histórico de ocorrências de fora da casa **somente por um túnel OpenVPN autenticado e cifrado**. Sem certificado válido, nenhum serviço da casa é alcançável. Toda conexão e tentativa de acesso indevido é registrada em MySQL.
 
-> **Autor:** Wellington Antonio da Silva · 
+> **Autor:** Wellington Antonio da Silva.
 
 ## Tecnologias da disciplina integradas
 
@@ -73,7 +73,7 @@ casa-vpn/
 ├── mysql/                  # criação da tabela e dos usuários
 ├── mosquitto/              # configuração do broker
 ├── scripts/                # testes, demo da invasão e coleta de evidências
-└── docs/                   # relatório e evidências
+└── docs/                   # relatório 
 ```
 
 ## Como executar
@@ -197,5 +197,5 @@ A lista de equipamentos, links e preços está no relatório em `docs/`.
 
 ## Documentação
 
-- Relatório individual: `docs/Relatorio_VPN_Seguranca_Residencial.docx`
-- Evidências: `docs/relatorio_evidencias.txt` e `docs/prints/`
+- Relatório individual: `docs/Relatorio_VPN_Seguranca_Residencial.pdf`
+- Evidências: `relatorio_evidencias.txt` e `prints`
