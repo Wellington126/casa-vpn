@@ -24,7 +24,6 @@ vpn-server      casa-vpn-vpn-server    "/usr/local/bin/entr…"   vpn-server    
 
 ==================== CONFIG: docker-compose.yml ====================
 # Simulação: "internet" (atacante, dono) x "casa" (serviços protegidos pela VPN)
-# Sub-redes escolhidas para não colidir com as dos labs anteriores
 # (172.30.0.0/24 e 10.99.0.0/24). Se colidir com algo seu, troque aqui.
 name: casa-vpn
 
